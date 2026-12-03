@@ -310,7 +310,14 @@ class PhoneNumberMatcherRegExps : public Singleton<PhoneNumberMatcherRegExps> {
             "(?:[01]?\\d/[0-3]?\\d))/(?:[12]\\d)?\\d{2}")),
         time_stamps_(regexp_factory_->CreateRegExp(
             "[12]\\d{3}[-/]?[01]\\d[-/]?[0-3]\\d +[0-2]\\d$")),
-        time_stamps_suffix_(regexp_factory_->CreateRegExp(":[0-5]\\d")),
+#ifdef I18N_PHONENUMBERS_USE_RE2
+        // RE2's \d matches ASCII digits, unlike ICU's Unicode \d.
+        time_stamps_suffix_(regexp_factory_for_pattern_->CreateRegExp(
+            ":[0-5][0-9]")),
+#else
+        time_stamps_suffix_(regexp_factory_for_pattern_->CreateRegExp(
+            ":[0-5]\\d")),
+#endif
         matching_brackets_(regexp_factory_->CreateRegExp(
             StrCat(leading_maybe_matched_bracket_, non_parens_, "+",
                    bracket_pairs_, non_parens_, "*"))),
@@ -405,6 +412,7 @@ PhoneNumberMatcher::PhoneNumberMatcher(const PhoneNumberUtil& util,
       alternate_formats_(AlternateFormats::GetInstance()),
       phone_util_(util),
       text_(text),
+      search_input_(reg_exps_->regexp_factory_for_pattern_->CreateInput(text)),
       preferred_region_(region_code),
       leniency_(leniency),
       max_tries_(max_tries),
@@ -421,6 +429,7 @@ PhoneNumberMatcher::PhoneNumberMatcher(const string& text,
       alternate_formats_(NULL),  // Not used.
       phone_util_(*PhoneNumberUtil::GetInstance()),
       text_(text),
+      search_input_(reg_exps_->regexp_factory_for_pattern_->CreateInput(text)),
       preferred_region_(region_code),
       leniency_(VALID),
       max_tries_(numeric_limits<int>::max()),
@@ -620,10 +629,12 @@ bool PhoneNumberMatcher::ExtractMatch(const string& candidate, int offset,
 
   // Skip potential time-stamps.
   if (reg_exps_->time_stamps_->PartialMatch(candidate)) {
-    scoped_ptr<RegExpInput> following_text(
-        reg_exps_->regexp_factory_->CreateInput(
-            text_.substr(offset + candidate.size())));
-    if (reg_exps_->time_stamps_suffix_->Consume(following_text.get())) {
+    const int resume_position = search_input_->GetPosition();
+    search_input_->SetPosition(offset + candidate.size());
+    const bool has_timestamp_suffix =
+        reg_exps_->time_stamps_suffix_->Consume(search_input_.get());
+    search_input_->SetPosition(resume_position);
+    if (has_timestamp_suffix) {
       return false;
     }
   }
@@ -674,12 +685,11 @@ bool PhoneNumberMatcher::Next(PhoneNumberMatch* match) {
 bool PhoneNumberMatcher::Find(int index, PhoneNumberMatch* match) {
   DCHECK(match);
 
-  scoped_ptr<RegExpInput> text(
-      reg_exps_->regexp_factory_for_pattern_->CreateInput(text_.substr(index)));
+  search_input_->SetPosition(index);
   string candidate;
   while ((max_tries_ > 0) &&
-         reg_exps_->pattern_->FindAndConsume(text.get(), &candidate)) {
-    int start = static_cast<int>(text_.length() - text->ToString().length() - candidate.length());
+         reg_exps_->pattern_->FindAndConsume(search_input_.get(), &candidate)) {
+    const int start = search_input_->GetPosition() - candidate.length();
     // Check for extra numbers at the end.
     reg_exps_->capture_up_to_second_number_start_pattern_->
         PartialMatch(candidate, &candidate);

@@ -21,10 +21,14 @@
 
 #include "phonenumbers/regexp_adapter_icu.h"
 
+#include <algorithm>
 #include <stddef.h>
 #include <string>
+#include <vector>
 
 #include <unicode/regex.h>
+#include <unicode/utf16.h>
+#include <unicode/utf8.h>
 #include <unicode/stringpiece.h>
 #include <unicode/unistr.h>
 
@@ -67,7 +71,31 @@ class IcuRegExpInput : public RegExpInput {
  public:
   explicit IcuRegExpInput(const string& utf8_input)
       : utf8_input_(Utf8StringToUnicodeString(utf8_input)),
-        position_(0) {}
+        position_(0),
+        utf8_offsets_initialized_(false) {}
+
+  void EnsureUtf8Offsets() const {
+    if (utf8_offsets_initialized_) {
+      return;
+    }
+    utf8_offsets_.resize(utf8_input_.length() + 1);
+    int byte_offset = 0;
+    for (int32_t utf16_offset = 0; utf16_offset < utf8_input_.length();) {
+      const int32_t code_point_start = utf16_offset;
+      utf8_offsets_[utf16_offset] = byte_offset;
+      UChar32 code_point;
+      U16_NEXT(utf8_input_.getBuffer(), utf16_offset, utf8_input_.length(),
+               code_point);
+      byte_offset += U8_LENGTH(code_point);
+      if (utf16_offset - code_point_start == 2) {
+        // The midpoint of a surrogate pair is not a valid UTF-8 offset.
+        utf8_offsets_[code_point_start + 1] = utf8_offsets_[code_point_start];
+      }
+      utf8_offsets_[utf16_offset] = byte_offset;
+    }
+    utf8_offsets_[utf8_input_.length()] = byte_offset;
+    utf8_offsets_initialized_ = true;
+  }
 
 
   // This type is neither copyable nor movable.
@@ -91,6 +119,20 @@ class IcuRegExpInput : public RegExpInput {
     return position_;
   }
 
+  virtual int GetPosition() const {
+    EnsureUtf8Offsets();
+    return utf8_offsets_[position_];
+  }
+
+  virtual void SetPosition(int byte_offset) {
+    EnsureUtf8Offsets();
+    const std::vector<int>::const_iterator position =
+        std::lower_bound(utf8_offsets_.begin(), utf8_offsets_.end(),
+                         byte_offset);
+    DCHECK(position != utf8_offsets_.end() && *position == byte_offset);
+    position_ = static_cast<int>(position - utf8_offsets_.begin());
+  }
+
   void set_position(int position) {
     DCHECK(position >= 0 && position <= utf8_input_.length());
     position_ = position;
@@ -99,6 +141,8 @@ class IcuRegExpInput : public RegExpInput {
  private:
   UnicodeString utf8_input_;
   int position_;
+  mutable std::vector<int> utf8_offsets_;
+  mutable bool utf8_offsets_initialized_;
 
 };
 

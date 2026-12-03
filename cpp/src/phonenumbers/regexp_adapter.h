@@ -42,6 +42,11 @@ class RegExpInput {
 
   // Converts to a C++ string.
   virtual string ToString() const = 0;
+
+  // Returns the current position in UTF-8 bytes.
+  virtual int GetPosition() const = 0;
+  // Moves the current position to the given UTF-8 byte offset.
+  virtual void SetPosition(int byte_offset) = 0;
 };
 
 // The regular expression abstract class. It supports only functions used in

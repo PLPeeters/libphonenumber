@@ -419,6 +419,23 @@ TEST_F(PhoneNumberMatcherTest, FindsInnerMatchesWithUtf8ByteOffsets) {
   EXPECT_EQ(expected, match.number());
 }
 
+TEST_F(PhoneNumberMatcherTest, FindsInnerMatchesSeparatedByNonAsciiSpace) {
+  // The two numbers are only separated by an ideographic space (U+3000).
+  const string first = "650-253-0000";
+  const string second = "650-333-6000";
+  const string text = first + "\xE3\x80\x80" + second;
+  PhoneNumberMatcher matcher(phone_util_, text, RegionCode::US(),
+                             PhoneNumberMatcher::VALID, 100);
+  PhoneNumberMatch match;
+  ASSERT_TRUE(matcher.Next(&match));
+  EXPECT_EQ(0, match.start());
+  EXPECT_EQ(first, match.raw_string());
+  ASSERT_TRUE(matcher.Next(&match));
+  EXPECT_EQ(first.size() + 3, match.start());
+  EXPECT_EQ(second, match.raw_string());
+  EXPECT_FALSE(matcher.HasNext());
+}
+
 TEST_F(PhoneNumberMatcherTest, FindNationalNumber) {
   // Same cases as in ParseNationalNumber.
   DoTestFindInContext("033316005", RegionCode::NZ());

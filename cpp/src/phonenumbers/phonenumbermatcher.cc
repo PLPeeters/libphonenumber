@@ -190,6 +190,15 @@ bool LoadAlternateFormats(PhoneMetadataCollection* alternate_formats) {
 #endif
 }
 
+bool HasNonAsciiByte(const string& text) {
+  for (string::const_iterator it = text.begin(); it != text.end(); ++it) {
+    if (static_cast<unsigned char>(*it) >= 0x80) {
+      return true;
+    }
+  }
+  return false;
+}
+
 }  // namespace
 
 class PhoneNumberMatcherRegExps : public Singleton<PhoneNumberMatcherRegExps> {
@@ -272,7 +281,21 @@ class PhoneNumberMatcherRegExps : public Singleton<PhoneNumberMatcherRegExps> {
   //
   // Note that if there is a match, we will always check any text found up to
   // the first match as well.
-  scoped_ptr<std::vector<const RegExp*> > inner_matches_;
+  //
+  // A pattern can only match a candidate that contains at least one of
+  // |trigger_chars|, or, if |triggered_by_non_ascii| is set, a non-ASCII byte.
+  struct InnerMatch {
+    InnerMatch(const RegExp* regex, const char* trigger_chars,
+               bool triggered_by_non_ascii)
+        : regex(regex),
+          trigger_chars(trigger_chars),
+          triggered_by_non_ascii(triggered_by_non_ascii) {}
+
+    const RegExp* regex;
+    string trigger_chars;
+    bool triggered_by_non_ascii;
+  };
+  scoped_ptr<std::vector<InnerMatch> > inner_matches_;
   scoped_ptr<const RegExp> capture_up_to_second_number_start_pattern_;
   scoped_ptr<const RegExp> capturing_ascii_digits_pattern_;
   // Compiled reg-ex representing lead_class_;
@@ -332,7 +355,7 @@ class PhoneNumberMatcherRegExps : public Singleton<PhoneNumberMatcherRegExps> {
         matching_brackets_(regexp_factory_->CreateRegExp(
             StrCat(leading_maybe_matched_bracket_, non_parens_, "+",
                    bracket_pairs_, non_parens_, "*"))),
-        inner_matches_(new std::vector<const RegExp*>()),
+        inner_matches_(new std::vector<InnerMatch>()),
         capture_up_to_second_number_start_pattern_(
             regexp_factory_->CreateRegExp(
                 PhoneNumberUtil::kCaptureUpToSecondNumberStart)),
@@ -354,33 +377,36 @@ class PhoneNumberMatcherRegExps : public Singleton<PhoneNumberMatcherRegExps> {
       DCHECK(pattern_->IsValid());
     }
 #endif  // I18N_PHONENUMBERS_USE_RE2
-    inner_matches_->push_back(
+    inner_matches_->push_back(InnerMatch(
         // Breaks on the slash - e.g. "651-234-2345/332-445-1234"
-        regexp_factory_->CreateRegExp("/+(.*)"));
-    inner_matches_->push_back(
+        regexp_factory_->CreateRegExp("/+(.*)"), "/", false));
+    inner_matches_->push_back(InnerMatch(
         // Note that the bracket here is inside the capturing group, since we
         // consider it part of the phone number. Will match a pattern like
         // "(650) 223 3345 (754) 223 3321".
-        regexp_factory_->CreateRegExp("(\\([^(]*)"));
-    inner_matches_->push_back(
+        regexp_factory_->CreateRegExp("(\\([^(]*)"), "(", false));
+    inner_matches_->push_back(InnerMatch(
         // Breaks on a hyphen - e.g. "12345 - 332-445-1234 is my number." We
         // require a space on either side of the hyphen for it to be considered
         // a separator.
-        regexp_factory_->CreateRegExp("(?:\\p{Z}-|-\\p{Z})\\p{Z}*(.+)"));
-    inner_matches_->push_back(
+        regexp_factory_->CreateRegExp("(?:\\p{Z}-|-\\p{Z})\\p{Z}*(.+)"), "-",
+        false));
+    inner_matches_->push_back(InnerMatch(
         // Various types of wide hyphens. Note we have decided not to enforce a
         // space here, since it's possible that it's supposed to be used to
         // break two numbers without spaces, and we haven't seen many instances
         // of it used within a number.
         regexp_factory_->CreateRegExp(
             "[\xE2\x80\x92-\xE2\x80\x95\xEF\xBC\x8D]" /* "‒-―－" */
-            "\\p{Z}*(.+)"));
-    inner_matches_->push_back(
+            "\\p{Z}*(.+)"),
+        "", true));
+    inner_matches_->push_back(InnerMatch(
         // Breaks on a full stop - e.g. "12345. 332-445-1234 is my number."
-        regexp_factory_->CreateRegExp("\\.+\\p{Z}*([^.]+)"));
-    inner_matches_->push_back(
-        // Breaks on space - e.g. "3324451234 8002341234"
-        regexp_factory_->CreateRegExp("\\p{Z}+(\\P{Z}+)"));
+        regexp_factory_->CreateRegExp("\\.+\\p{Z}*([^.]+)"), ".", false));
+    inner_matches_->push_back(InnerMatch(
+        // Breaks on space - e.g. "3324451234 8002341234". The only ASCII
+        // character in \p{Z} is the space.
+        regexp_factory_->CreateRegExp("\\p{Z}+(\\P{Z}+)"), " ", true));
   }
 
  private:
@@ -647,14 +673,32 @@ bool PhoneNumberMatcher::VerifyAccordingToLeniency(
 bool PhoneNumberMatcher::ExtractInnerMatch(const string& candidate, int offset,
                                            PhoneNumberMatch* match) {
   DCHECK(match);
-  for (std::vector<const RegExp*>::const_iterator regex =
-           reg_exps_->inner_matches_->begin();
-           regex != reg_exps_->inner_matches_->end(); regex++) {
+  // Computed on first use, since most candidates never need it.
+  bool has_non_ascii_computed = false;
+  bool has_non_ascii = false;
+  for (std::vector<PhoneNumberMatcherRegExps::InnerMatch>::const_iterator
+           inner_match = reg_exps_->inner_matches_->begin();
+       inner_match != reg_exps_->inner_matches_->end(); inner_match++) {
+    // Skip patterns that cannot match, which avoids copying the candidate into
+    // a RegExpInput and searching it.
+    if (candidate.find_first_of(inner_match->trigger_chars) == string::npos) {
+      if (!inner_match->triggered_by_non_ascii) {
+        continue;
+      }
+      if (!has_non_ascii_computed) {
+        has_non_ascii = HasNonAsciiByte(candidate);
+        has_non_ascii_computed = true;
+      }
+      if (!has_non_ascii) {
+        continue;
+      }
+    }
+    const RegExp* regex = inner_match->regex;
     scoped_ptr<RegExpInput> candidate_input(
         reg_exps_->regexp_factory_->CreateInput(candidate));
     bool is_first_match = true;
     string group;
-    while ((*regex)->FindAndConsume(candidate_input.get(), &group) &&
+    while (regex->FindAndConsume(candidate_input.get(), &group) &&
            max_tries_ > 0) {
       int group_start_index = candidate_input->GetPosition() -
                               static_cast<int>(group.length());

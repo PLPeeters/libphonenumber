@@ -18,6 +18,8 @@
 #include <cctype>
 #include <cstring>
 #include <iterator>
+#include <limits>
+#include <list>
 #include <map>
 #include <utility>
 #include <vector>
@@ -934,7 +936,10 @@ PhoneNumberUtil::PhoneNumberUtil()
       nanpa_regions_(new absl::node_hash_set<string>()),
       region_to_metadata_map_(new absl::node_hash_map<string, PhoneMetadata>()),
       country_code_to_non_geographical_metadata_map_(
-          new absl::node_hash_map<int, PhoneMetadata>) {
+          new absl::node_hash_map<int, PhoneMetadata>),
+      min_digits_with_calling_code_valid_(std::numeric_limits<int>::max()),
+      min_digits_with_calling_code_possible_(
+          std::numeric_limits<int>::max()) {
   Logger::set_logger_impl(logger_.get());
   // TODO: Update the java version to put the contents of the init
   // method inside the constructor as well to keep both in sync.
@@ -989,12 +994,110 @@ PhoneNumberUtil::PhoneNumberUtil()
   // Sort all the pairs in ascending order according to country calling code.
   std::sort(country_calling_code_to_region_code_map_->begin(),
             country_calling_code_to_region_code_map_->end(), OrderByFirst());
+
+  // Parsing a number with a '+' or an IDD applies the national prefix
+  // transform rule of the main region of its calling code, once.
+  for (std::vector<IntRegionsPair>::const_iterator it =
+           country_calling_code_to_region_code_map_->begin();
+       it != country_calling_code_to_region_code_map_->end(); ++it) {
+    const int country_calling_code = it->first;
+    const PhoneMetadata* main_metadata = GetMetadataForRegionOrCallingCode(
+        country_calling_code, it->second->front());
+    const int calling_code_length =
+        static_cast<int>(SimpleItoa(country_calling_code).length());
+    const int inserted_digits = GetMaxDigitsInsertedByParsing(*main_metadata);
+    min_digits_with_calling_code_valid_ = std::min(
+        min_digits_with_calling_code_valid_,
+        calling_code_length +
+            GetMinNationalNumberLengthForCallingCode(country_calling_code,
+                                                     false) -
+            inserted_digits);
+    min_digits_with_calling_code_possible_ = std::min(
+        min_digits_with_calling_code_possible_,
+        calling_code_length +
+            GetMinNationalNumberLengthForCallingCode(country_calling_code,
+                                                     true) -
+            inserted_digits);
+  }
 }
 
 PhoneNumberUtil::~PhoneNumberUtil() {
   gtl::STLDeleteContainerPairSecondPointers(
       country_calling_code_to_region_code_map_->begin(),
       country_calling_code_to_region_code_map_->end());
+}
+
+// static
+int PhoneNumberUtil::GetMinNationalNumberLength(const PhoneMetadata& metadata,
+                                                bool include_local_only) {
+  // Every general description lists its possible lengths: IsValidNumber() and
+  // TestNumberLength() both rely on that.
+  const PhoneNumberDesc& desc = metadata.general_desc();
+  int min_length = *std::min_element(desc.possible_length().begin(),
+                                     desc.possible_length().end());
+  if (include_local_only && desc.possible_length_local_only_size() > 0) {
+    min_length = std::min(
+        min_length, *std::min_element(desc.possible_length_local_only().begin(),
+                                      desc.possible_length_local_only().end()));
+  }
+  return min_length;
+}
+
+int PhoneNumberUtil::GetMinNationalNumberLengthForCallingCode(
+    int country_calling_code, bool include_local_only) const {
+  std::list<string> region_codes;
+  GetRegionCodesForCountryCallingCode(country_calling_code, &region_codes);
+  int min_length = std::numeric_limits<int>::max();
+  for (std::list<string>::const_iterator it = region_codes.begin();
+       it != region_codes.end(); ++it) {
+    min_length = std::min(
+        min_length,
+        GetMinNationalNumberLength(
+            *GetMetadataForRegionOrCallingCode(country_calling_code, *it),
+            include_local_only));
+  }
+  return min_length;
+}
+
+// static
+int PhoneNumberUtil::GetMaxDigitsInsertedByParsing(
+    const PhoneMetadata& metadata) {
+  const string& rule = metadata.national_prefix_transform_rule();
+  if (std::count(rule.begin(), rule.end(), '$') > 1) {
+    // The rule may repeat captured digits, so there is no known limit. The
+    // national number is never longer than kMaxLengthForNsn, so this value
+    // makes the bound at most 0.
+    return static_cast<int>(kMaxLengthForNsn);
+  }
+  return static_cast<int>(std::count_if(rule.begin(), rule.end(), [](char c) {
+    return c >= '0' && c <= '9';
+  }));
+}
+
+int PhoneNumberUtil::GetMinDigitsForParsing(const string& default_region,
+                                            bool for_possible_number) const {
+  // With a '+' or an IDD, the digits of the calling code and of the national
+  // number all come from the string.
+  int min_digits = for_possible_number ? min_digits_with_calling_code_possible_
+                                       : min_digits_with_calling_code_valid_;
+  // Without them, the calling code of the default region may be stripped (it is
+  // then no longer part of the national number) and the national prefix
+  // transform rules of the default region and of the main region for its
+  // calling code may each add digits, in that order.
+  const PhoneMetadata* default_metadata = GetMetadataForRegion(default_region);
+  if (default_metadata) {
+    const int country_calling_code = default_metadata->country_code();
+    string main_region;
+    GetRegionCodeForCountryCode(country_calling_code, &main_region);
+    min_digits = std::min(
+        min_digits,
+        GetMinNationalNumberLengthForCallingCode(country_calling_code,
+                                                 for_possible_number) -
+            GetMaxDigitsInsertedByParsing(*default_metadata) -
+            GetMaxDigitsInsertedByParsing(*GetMetadataForRegionOrCallingCode(
+                country_calling_code, main_region)));
+  }
+  return min_digits;
 }
 
 void PhoneNumberUtil::GetSupportedRegions(std::set<string>* regions)

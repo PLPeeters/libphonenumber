@@ -197,6 +197,10 @@ class PhoneNumberMatcher {
   // The degree of validation requested.
   Leniency leniency_;
 
+  // The fewest digits and letters (which parsing may convert to digits) that a
+  // candidate must contain to pass the verification of leniency_.
+  int min_digits_;
+
   // The maximum number of retries after matching an invalid number.
   int max_tries_;
 

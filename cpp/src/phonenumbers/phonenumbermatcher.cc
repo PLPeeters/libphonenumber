@@ -415,6 +415,8 @@ PhoneNumberMatcher::PhoneNumberMatcher(const PhoneNumberUtil& util,
       search_input_(reg_exps_->regexp_factory_for_pattern_->CreateInput(text)),
       preferred_region_(region_code),
       leniency_(leniency),
+      min_digits_(
+          util.GetMinDigitsForParsing(region_code, leniency == POSSIBLE)),
       max_tries_(max_tries),
       state_(NOT_READY),
       last_match_(NULL),
@@ -432,6 +434,7 @@ PhoneNumberMatcher::PhoneNumberMatcher(const string& text,
       search_input_(reg_exps_->regexp_factory_for_pattern_->CreateInput(text)),
       preferred_region_(region_code),
       leniency_(VALID),
+      min_digits_(phone_util_.GetMinDigitsForParsing(region_code, false)),
       max_tries_(numeric_limits<int>::max()),
       state_(NOT_READY),
       last_match_(NULL),
@@ -467,6 +470,22 @@ bool PhoneNumberMatcher::IsLatinLetter(char32 letter) {
 bool PhoneNumberMatcher::ParseAndVerify(const string& candidate, int offset,
                                         PhoneNumberMatch* match) {
   DCHECK(match);
+  // Parsing only keeps decimal digits, and ASCII letters converted to digits.
+  // Skip the candidates that have too few of them to ever be accepted.
+  int digit_count = 0;
+  UnicodeText candidate_as_unicode;
+  candidate_as_unicode.PointToUTF8(candidate.data(),
+                                   static_cast<int>(candidate.size()));
+  for (UnicodeText::const_iterator it = candidate_as_unicode.begin();
+       it != candidate_as_unicode.end(); ++it) {
+    if (u_charType(*it) == U_DECIMAL_DIGIT_NUMBER ||
+        (*it >= 'A' && *it <= 'Z') || (*it >= 'a' && *it <= 'z')) {
+      ++digit_count;
+    }
+  }
+  if (digit_count < min_digits_) {
+    return false;
+  }
   // Check the candidate doesn't contain any formatting which would indicate
   // that it really isn't a phone number.
   if (!reg_exps_->matching_brackets_->FullMatch(candidate) ||

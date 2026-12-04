@@ -841,7 +841,44 @@ class PhoneNumberUtil : public Singleton<PhoneNumberUtil> {
   scoped_ptr<absl::node_hash_map<int, PhoneMetadata> >
       country_code_to_non_geographical_metadata_map_;
 
+  // The fewest digits that a string with a '+' or an international dialing
+  // prefix must contain to parse to a number that IsValidNumber() or
+  // IsPossibleNumber() accepts. Computed once from all loaded metadata.
+  int min_digits_with_calling_code_valid_;
+  int min_digits_with_calling_code_possible_;
+
   PhoneNumberUtil();
+
+  // Returns the fewest digits that a string must contain to parse with
+  // default_region to a number that IsValidNumber() (or IsPossibleNumber() if
+  // for_possible_number is true) accepts. Letters count as digits, because
+  // parsing may convert them. A string with fewer digits and letters can never
+  // pass, so callers can skip parsing it. The bound is conservative: it assumes
+  // the best case for every way that parsing can obtain digits that the string
+  // does not contain.
+  int GetMinDigitsForParsing(const string& default_region,
+                             bool for_possible_number) const;
+
+  // Returns the length of the shortest national significant number that the
+  // general description of the metadata allows. Includes the lengths that are
+  // possible only locally if include_local_only is true.
+  static int GetMinNationalNumberLength(
+      const i18n::phonenumbers::PhoneMetadata& metadata,
+      bool include_local_only);
+
+  // As GetMinNationalNumberLength(), for the shortest across all the regions
+  // that share the country calling code.
+  int GetMinNationalNumberLengthForCallingCode(int country_calling_code,
+                                               bool include_local_only) const;
+
+  // Returns the most digits that parsing can add to a number by applying the
+  // national prefix transform rule of the metadata. A rule that references at
+  // most one group, once, adds only its literal digits: the digits of the group
+  // come from the number. This counts every digit character of the rule, which
+  // includes the group number. A rule with several group references can repeat
+  // digits, so the result is then kMaxLengthForNsn, which disables the bound.
+  static int GetMaxDigitsInsertedByParsing(
+      const i18n::phonenumbers::PhoneMetadata& metadata);
 
   // Returns a regular expression for the possible extensions that may be found
   // in a number, for use when matching.

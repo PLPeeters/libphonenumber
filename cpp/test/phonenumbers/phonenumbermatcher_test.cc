@@ -532,6 +532,32 @@ TEST_F(PhoneNumberMatcherTest, FindNumbersWithPlusWithNoRegion) {
   DoTestFindInContext("+64 3 331 6005", RegionCode::ZZ());
 }
 
+// The matcher does not parse the candidates that have fewer digits than any
+// number can have. The shortest numbers must still be found.
+TEST_F(PhoneNumberMatcherTest, FindsShortestValidNumbers) {
+  std::vector<NumberTest> found;
+  // The shortest valid national number of any region (4 digits, as for JP),
+  // after the calling code.
+  found.push_back(NumberTest("+81 1234", RegionCode::US()));
+  // The shortest valid national number of the default region, which is shorter
+  // than the shortest after a calling code.
+  found.push_back(NumberTest("1234", RegionCode::JP()));
+  DoTestNumberMatchesForLeniency(found, PhoneNumberMatcher::VALID);
+  DoTestNumberMatchesForLeniency(found, PhoneNumberMatcher::POSSIBLE);
+}
+
+// Numbers that are only possible because of a length that is possible only
+// locally are shorter than the valid ones.
+TEST_F(PhoneNumberMatcherTest, FindsShortestPossibleLocalOnlyNumbers) {
+  // After a calling code: DE has local-only lengths of 2 and 3.
+  std::vector<NumberTest> local_only;
+  local_only.push_back(NumberTest("+49 12", RegionCode::US()));
+  // For the default region.
+  local_only.push_back(NumberTest("123", RegionCode::DE()));
+  local_only.push_back(NumberTest("12", RegionCode::DE()));
+  DoTestNumberMatchesForLeniency(local_only, PhoneNumberMatcher::POSSIBLE);
+}
+
 // See PhoneNumberUtilTest::ParseExtensions.
 TEST_F(PhoneNumberMatcherTest, FindExtensions) {
   DoTestFindInContext("03 331 6005 ext 3456", RegionCode::NZ());

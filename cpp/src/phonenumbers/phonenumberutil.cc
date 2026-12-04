@@ -83,6 +83,74 @@ const char PhoneNumberUtil::kValidPunctuation[] =
 // static
 const char PhoneNumberUtil::kCaptureUpToSecondNumberStart[] = "(.*)[\\\\/] *x";
 
+// Trims the second number only in a region where the regular expression's
+// greedy capture can match. Scanning each line separately avoids quadratic
+// backtracking when an earlier line has no separator.
+void PhoneNumberUtil::TrimAfterSecondNumberStart(const RegExp& pattern,
+                                                 string* number) {
+  size_t start = 0;
+  while (start < number->size()) {
+    size_t end = start;
+    while (end < number->size()) {
+#ifdef I18N_PHONENUMBERS_USE_RE2
+      if ((*number)[end] == '\n') {
+        break;
+      }
+#else
+      if ((*number)[end] == '\n' || (*number)[end] == '\r' ||
+          (*number)[end] == '\v' || (*number)[end] == '\f' ||
+          number->compare(end, 2, "\xC2\x85") == 0 ||
+          number->compare(end, 3, "\xE2\x80\xA8") == 0 ||
+          number->compare(end, 3, "\xE2\x80\xA9") == 0) {
+        break;
+      }
+#endif
+      ++end;
+    }
+
+    const string line = number->substr(start, end - start);
+    bool has_separator = false;
+    for (size_t i = 0; i < line.size(); ++i) {
+      if (line[i] != '/' && line[i] != '\\') {
+        continue;
+      }
+      size_t j = i + 1;
+      while (j < line.size() && line[j] == ' ') {
+        ++j;
+      }
+      if (j < line.size() && line[j] == 'x') {
+        has_separator = true;
+        break;
+      }
+    }
+    if (has_separator) {
+      string trimmed;
+      if (pattern.PartialMatch(line, &trimmed)) {
+        number->assign(trimmed);
+        return;
+      }
+    }
+
+    if (end == number->size()) {
+      return;
+    }
+#ifdef I18N_PHONENUMBERS_USE_RE2
+    start = end + 1;
+#else
+    if ((*number)[end] == '\r' && end + 1 < number->size() &&
+        (*number)[end + 1] == '\n') {
+      start = end + 2;
+    } else if (number->compare(end, 2, "\xC2\x85") == 0) {
+      start = end + 2;
+    } else if (number->compare(end, 3, "\xE2\x80\xA8") == 0 ||
+               number->compare(end, 3, "\xE2\x80\xA9") == 0) {
+      start = end + 3;
+    } else {
+      start = end + 1;
+    }
+#endif
+  }
+}
 // static
 const char PhoneNumberUtil::kRegionCodeForNonGeoEntity[] = "001";
 
@@ -2447,8 +2515,8 @@ void PhoneNumberUtil::ExtractPossibleNumber(const string& number,
   }
 
   // Now remove any extra numbers at the end.
-  reg_exps_->capture_up_to_second_number_start_pattern_->
-      PartialMatch(*extracted_number, extracted_number);
+  TrimAfterSecondNumberStart(
+      *reg_exps_->capture_up_to_second_number_start_pattern_, extracted_number);
 }
 
 bool PhoneNumberUtil::IsPossibleNumber(const PhoneNumber& number) const {

@@ -1626,6 +1626,16 @@ TEST_F(PhoneNumberUtilTest, ExtractPossibleNumber) {
                         /* "Num-１２３" */, &extracted_number);
   EXPECT_EQ("\xEF\xBC\x91\xEF\xBC\x92\xEF\xBC\x93" /* "１２３" */,
             extracted_number);
+  // Remove the content beginning at the greedy second-number separator.
+  ExtractPossibleNumber("650-253-0000 /x 212-555-1212", &extracted_number);
+  EXPECT_EQ("650-253-0000 ", extracted_number);
+  ExtractPossibleNumber("650-253-0000 /x 212-555-1212 \\x 415-555-2671",
+                        &extracted_number);
+  EXPECT_EQ("650-253-0000 /x 212-555-1212 ", extracted_number);
+  ExtractPossibleNumber("650-253-0000\n212-555-1212 /x 415-555-2671",
+                        &extracted_number);
+  EXPECT_EQ("212-555-1212 ", extracted_number);
+
   // If not possible number present, return empty string.
   ExtractPossibleNumber("Num-....", &extracted_number);
   EXPECT_EQ("", extracted_number);

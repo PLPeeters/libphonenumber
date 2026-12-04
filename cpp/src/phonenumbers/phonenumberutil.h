@@ -809,6 +809,8 @@ class PhoneNumberUtil : public Singleton<PhoneNumberUtil> {
   // string preceding this is captured.
   // This corresponds to SECOND_NUMBER_START in the java version.
   static const char kCaptureUpToSecondNumberStart[];
+  static void TrimAfterSecondNumberStart(const RegExp& pattern,
+                                         string* number);
 
   // An API for validation checking.
   scoped_ptr<MatcherApi> matcher_api_;

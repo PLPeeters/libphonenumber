@@ -595,8 +595,8 @@ bool PhoneNumberMatcher::ExtractInnerMatch(const string& candidate, int offset,
     string group;
     while ((*regex)->FindAndConsume(candidate_input.get(), &group) &&
            max_tries_ > 0) {
-      int group_start_index = static_cast<int>(candidate.length() -
-          candidate_input->ToString().length() - group.length());
+      int group_start_index = candidate_input->GetPosition() -
+                              static_cast<int>(group.length());
       if (is_first_match) {
         // We should handle any group before this one too.
         string first_group_only = candidate.substr(0, group_start_index);
@@ -691,8 +691,8 @@ bool PhoneNumberMatcher::Find(int index, PhoneNumberMatch* match) {
          reg_exps_->pattern_->FindAndConsume(search_input_.get(), &candidate)) {
     const int start = search_input_->GetPosition() - candidate.length();
     // Check for extra numbers at the end.
-    reg_exps_->capture_up_to_second_number_start_pattern_->
-        PartialMatch(candidate, &candidate);
+    PhoneNumberUtil::TrimAfterSecondNumberStart(
+        *reg_exps_->capture_up_to_second_number_start_pattern_, &candidate);
     if (ExtractMatch(candidate, start, match)) {
       return true;
     }

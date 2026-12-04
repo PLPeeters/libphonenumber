@@ -21,13 +21,12 @@
 #include <string>
 
 #include <re2/re2.h>
-#include <re2/stringpiece.h>
 
+#include "absl/strings/string_view.h"
 #include "phonenumbers/base/basictypes.h"
 #include "phonenumbers/base/logging.h"
 #include "phonenumbers/stringutil.h"
 
-#include "absl/strings/string_view.h"
 namespace i18n {
 namespace phonenumbers {
 
@@ -39,7 +38,7 @@ class RE2RegExpInput : public RegExpInput {
         utf8_input_(string_) {}
 
   virtual string ToString() const {
-    return utf8_input_.ToString();
+    return string(utf8_input_);
   }
 
   virtual int GetPosition() const {
@@ -49,19 +48,19 @@ class RE2RegExpInput : public RegExpInput {
   virtual void SetPosition(int byte_offset) {
     DCHECK(byte_offset >= 0 &&
            static_cast<size_t>(byte_offset) <= string_.size());
-    utf8_input_ = StringPiece(string_.data() + byte_offset,
-                              string_.size() - byte_offset);
+    utf8_input_ = absl::string_view(string_.data() + byte_offset,
+                                    string_.size() - byte_offset);
   }
 
-  StringPiece* Data() {
+  absl::string_view* Data() {
     return &utf8_input_;
   }
 
  private:
-  // string_ holds the string referenced by utf8_input_ as StringPiece doesn't
+  // string_ holds the string referenced by utf8_input_ as string_view doesn't
   // copy the string passed in.
   const string string_;
-  StringPiece utf8_input_;
+  absl::string_view utf8_input_;
 };
 
 namespace {
@@ -116,7 +115,7 @@ class RE2RegExp : public RegExp {
                        string* matched_string5,
                        string* matched_string6) const {
     DCHECK(input_string);
-    StringPiece* utf8_input =
+    absl::string_view* utf8_input =
         static_cast<RE2RegExpInput*>(input_string)->Data();
 
     if (anchor_at_start) {

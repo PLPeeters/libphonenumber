@@ -24,6 +24,7 @@
 #include <gtest/gtest.h>
 
 #include "phonenumbers/base/memory/scoped_ptr.h"
+#include "phonenumbers/phonenumberutil.h"
 #include "phonenumbers/stl_util.h"
 #include "phonenumbers/stringutil.h"
 
@@ -64,6 +65,9 @@ struct RegExpTestContext {
 class RegExpAdapterTest : public testing::Test {
  protected:
   RegExpAdapterTest() {
+    // A regexp that fails to compile is logged, which needs the logger that
+    // PhoneNumberUtil installs when it is first created.
+    PhoneNumberUtil::GetInstance();
 #ifdef I18N_PHONENUMBERS_USE_RE2
     contexts_.push_back(
         new RegExpTestContext("RE2", new RE2RegExpFactory()));
@@ -193,6 +197,86 @@ TEST_F(RegExpAdapterTest, TestFindAndConsume) {
     ASSERT_EQ("666", res6) << ErrorMessage(context);
   }
 }
+
+TEST_F(RegExpAdapterTest, TestFindAndConsumeWholeMatch) {
+  for (TestContextIterator it = contexts_.begin(); it != contexts_.end();
+       ++it) {
+    const RegExpTestContext& context = **it;
+    const scoped_ptr<RegExpInput> input(
+        context.factory->CreateInput("+1-123-456-789"));
+
+    // The whole match is returned, even when the expression has groups, and the
+    // input advances past it.
+    string match;
+    ASSERT_TRUE(context.two_digit_groups->FindAndConsumeWholeMatch(input.get(),
+                                                                   &match))
+        << ErrorMessage(context);
+    ASSERT_EQ("1-123", match) << ErrorMessage(context);
+    ASSERT_EQ("-456-789", input->ToString()) << ErrorMessage(context);
+
+    ASSERT_TRUE(context.digits->FindAndConsumeWholeMatch(input.get(), &match))
+        << ErrorMessage(context);
+    ASSERT_EQ("456", match) << ErrorMessage(context);
+    ASSERT_EQ("-789", input->ToString()) << ErrorMessage(context);
+
+    // A failed match leaves the input and the output untouched.
+    ASSERT_FALSE(context.parentheses_digits->FindAndConsumeWholeMatch(
+        input.get(), &match))
+        << ErrorMessage(context);
+    ASSERT_EQ("456", match) << ErrorMessage(context);
+    ASSERT_EQ("-789", input->ToString()) << ErrorMessage(context);
+  }
+}
+
+TEST_F(RegExpAdapterTest, TestFindAndConsumeWholeMatchPositionInUtf8Bytes) {
+  for (TestContextIterator it = contexts_.begin(); it != contexts_.end();
+       ++it) {
+    const RegExpTestContext& context = **it;
+    // "電話" is 6 bytes in UTF-8, so the match "650" spans bytes 10 to 13. The
+    // matcher relies on GetPosition() being a UTF-8 byte offset.
+    const scoped_ptr<RegExpInput> input(
+        context.factory->CreateInput("\xE9\x9B\xBB\xE8\xA9\xB1 +1 650 x"));
+
+    string match;
+    ASSERT_TRUE(context.digits->FindAndConsumeWholeMatch(input.get(), &match))
+        << ErrorMessage(context);
+    ASSERT_EQ("1", match) << ErrorMessage(context);
+    ASSERT_EQ(9, input->GetPosition()) << ErrorMessage(context);
+
+    ASSERT_TRUE(context.digits->FindAndConsumeWholeMatch(input.get(), &match))
+        << ErrorMessage(context);
+    ASSERT_EQ("650", match) << ErrorMessage(context);
+    ASSERT_EQ(13, input->GetPosition()) << ErrorMessage(context);
+    ASSERT_EQ(" x", input->ToString()) << ErrorMessage(context);
+  }
+}
+
+TEST_F(RegExpAdapterTest, TestIsValid) {
+  for (TestContextIterator it = contexts_.begin(); it != contexts_.end();
+       ++it) {
+    const RegExpTestContext& context = **it;
+    ASSERT_TRUE(context.digits->IsValid()) << ErrorMessage(context);
+    const scoped_ptr<const RegExp> unbalanced(
+        context.factory->CreateRegExp("(\\d+"));
+    ASSERT_FALSE(unbalanced->IsValid()) << ErrorMessage(context);
+    // A regexp that did not compile never matches.
+    ASSERT_FALSE(unbalanced->PartialMatch("123")) << ErrorMessage(context);
+  }
+}
+
+#ifdef I18N_PHONENUMBERS_USE_RE2
+TEST_F(RegExpAdapterTest, TestRegExpTooLargeForMemoryBudgetIsInvalid) {
+  const string pattern = "\\d{1,50}";
+  const scoped_ptr<const RegExp> default_budget_regexp(
+      RE2RegExpFactory().CreateRegExp(pattern));
+  ASSERT_TRUE(default_budget_regexp->IsValid());
+  // The pattern needs far more than 1 KB of RE2 program.
+  const scoped_ptr<const RegExp> regexp(
+      RE2RegExpFactory(1024).CreateRegExp(pattern));
+  ASSERT_FALSE(regexp->IsValid());
+  ASSERT_FALSE(regexp->PartialMatch("123"));
+}
+#endif  // I18N_PHONENUMBERS_USE_RE2
 
 TEST_F(RegExpAdapterTest, TestPartialMatch) {
   for (TestContextIterator it = contexts_.begin(); it != contexts_.end();

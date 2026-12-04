@@ -170,6 +170,10 @@ class IcuRegExp : public RegExp {
 
   virtual ~IcuRegExp() {}
 
+  virtual bool IsValid() const {
+    return utf8_regexp_.get() != NULL;
+  }
+
   virtual bool Consume(RegExpInput* input_string,
                        bool anchor_at_start,
                        string* matched_string1,
@@ -206,6 +210,24 @@ class IcuRegExp : public RegExp {
             UnicodeStringToUtf8String(matcher->group(group_index, status));
       }
     }
+    input->set_position(matcher->end(status));
+    return !U_FAILURE(status);
+  }
+
+  virtual bool FindAndConsumeWholeMatch(RegExpInput* input_string,
+                                        string* matched_string) const {
+    DCHECK(input_string);
+    DCHECK(matched_string);
+    if (!utf8_regexp_.get()) {
+      return false;
+    }
+    IcuRegExpInput* const input = static_cast<IcuRegExpInput*>(input_string);
+    UErrorCode status = U_ZERO_ERROR;
+    MatcherLease matcher(*this, *input->Data(), status);
+    if (!matcher->find(input->position(), status) || U_FAILURE(status)) {
+      return false;
+    }
+    *matched_string = UnicodeStringToUtf8String(matcher->group(status));
     input->set_position(matcher->end(status));
     return !U_FAILURE(status);
   }

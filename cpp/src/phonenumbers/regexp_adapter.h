@@ -56,6 +56,10 @@ class RegExp {
  public:
   virtual ~RegExp() {}
 
+  // Returns whether the regular expression compiled. A regular expression that
+  // did not compile never matches.
+  virtual bool IsValid() const = 0;
+
   // Matches string to regular expression, returns true if expression was
   // matched, false otherwise, advances position in the match.
   // input_string - string to be searched.
@@ -136,6 +140,15 @@ class RegExp {
     return Consume(input_string, false, matched_string, NULL, NULL, NULL, NULL,
     	           NULL);
   }
+
+  // Like FindAndConsume(), but extracts the whole match rather than the first
+  // capturing group, whether or not the expression has groups. Advances the
+  // position past the match. This lets an implementation avoid the work of
+  // tracking groups.
+  // input_string - string to be searched.
+  // matched_string - the whole match. Must not be NULL.
+  virtual bool FindAndConsumeWholeMatch(RegExpInput* input_string,
+                                        string* matched_string) const = 0;
 
   // Matches string to regular expression, returns true if the expression was
   // matched, false otherwise.

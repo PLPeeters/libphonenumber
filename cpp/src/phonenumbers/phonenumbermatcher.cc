@@ -227,11 +227,17 @@ class PhoneNumberMatcherRegExps : public Singleton<PhoneNumberMatcherRegExps> {
   string lead_class_chars_;
   // Same as lead_class_chars_, but enclosed as a character class.
   string lead_class_;
+  // Phone number pattern allowing optional punctuation.
+  string candidate_pattern_;
 
  public:
-  // We use two different reg-ex factories here for performance reasons. RE2 is
-  // much faster for smaller reg-ex patterns, but the main pattern cannot be
-  // handled by RE2 in an efficient way.
+  // We use two different reg-ex factories here so that the main pattern, which
+  // compiles to a very large RE2 program, can have a larger RE2 memory budget.
+  // Without it RE2's DFAs run out of memory on that pattern and fall back to a
+  // much slower engine. The budget is a ceiling: RE2 allocates DFA memory
+  // lazily. If RE2 still cannot compile the pattern, the constructor switches
+  // to ICU. The factory also creates the inputs that pattern_ and
+  // time_stamps_suffix_ consume, so those three always use the same engine.
   scoped_ptr<const AbstractRegExpFactory> regexp_factory_for_pattern_;
   scoped_ptr<const AbstractRegExpFactory> regexp_factory_;
 
@@ -271,7 +277,7 @@ class PhoneNumberMatcherRegExps : public Singleton<PhoneNumberMatcherRegExps> {
   scoped_ptr<const RegExp> capturing_ascii_digits_pattern_;
   // Compiled reg-ex representing lead_class_;
   scoped_ptr<const RegExp> lead_class_pattern_;
-  // Phone number pattern allowing optional punctuation.
+  // Compiled reg-ex representing candidate_pattern_.
   scoped_ptr<const RegExp> pattern_;
 
   PhoneNumberMatcherRegExps()
@@ -295,10 +301,17 @@ class PhoneNumberMatcherRegExps : public Singleton<PhoneNumberMatcherRegExps> {
         digit_sequence_(StrCat("\\p{Nd}", Limit(1, digit_block_limit_))),
         lead_class_chars_(StrCat(opening_parens_, PhoneNumberUtil::kPlusChars)),
         lead_class_(StrCat("[", lead_class_chars_, "]")),
-        regexp_factory_for_pattern_(new ICURegExpFactory()),
+        candidate_pattern_(StrCat(
+            "(?:", lead_class_, punctuation_, ")", lead_limit_,
+            digit_sequence_, "(?:", punctuation_, digit_sequence_, ")",
+            block_limit_, "(?i)(?:",
+            PhoneNumberUtil::GetInstance()->GetExtnPatternsForMatching(),
+            ")?")),
 #ifdef I18N_PHONENUMBERS_USE_RE2
+        regexp_factory_for_pattern_(new RE2RegExpFactory(64 << 20)),
         regexp_factory_(new RE2RegExpFactory()),
 #else
+        regexp_factory_for_pattern_(new ICURegExpFactory()),
         regexp_factory_(new ICURegExpFactory()),
 #endif  // I18N_PHONENUMBERS_USE_RE2
         // A cache for frequently used country-specific regular expressions. Set
@@ -314,14 +327,8 @@ class PhoneNumberMatcherRegExps : public Singleton<PhoneNumberMatcherRegExps> {
             "(?:[01]?\\d/[0-3]?\\d))/(?:[12]\\d)?\\d{2}")),
         time_stamps_(regexp_factory_->CreateRegExp(
             "[12]\\d{3}[-/]?[01]\\d[-/]?[0-3]\\d +[0-2]\\d$")),
-#ifdef I18N_PHONENUMBERS_USE_RE2
-        // RE2's \d matches ASCII digits, unlike ICU's Unicode \d.
-        time_stamps_suffix_(regexp_factory_for_pattern_->CreateRegExp(
-            ":[0-5][0-9]")),
-#else
         time_stamps_suffix_(regexp_factory_for_pattern_->CreateRegExp(
             ":[0-5]\\d")),
-#endif
         matching_brackets_(regexp_factory_->CreateRegExp(
             StrCat(leading_maybe_matched_bracket_, non_parens_, "+",
                    bracket_pairs_, non_parens_, "*"))),
@@ -332,12 +339,21 @@ class PhoneNumberMatcherRegExps : public Singleton<PhoneNumberMatcherRegExps> {
         capturing_ascii_digits_pattern_(
             regexp_factory_->CreateRegExp("(\\d+)")),
         lead_class_pattern_(regexp_factory_->CreateRegExp(lead_class_)),
-        pattern_(regexp_factory_for_pattern_->CreateRegExp(StrCat(
-            "((?:", lead_class_, punctuation_, ")", lead_limit_,
-            digit_sequence_, "(?:", punctuation_, digit_sequence_, ")",
-            block_limit_, "(?i)(?:",
-            PhoneNumberUtil::GetInstance()->GetExtnPatternsForMatching(),
-            ")?)"))) {
+        pattern_(regexp_factory_for_pattern_->CreateRegExp(
+            candidate_pattern_)) {
+#ifdef I18N_PHONENUMBERS_USE_RE2
+    if (!pattern_->IsValid()) {
+      LOG(ERROR) << "RE2 cannot compile the phone number candidate pattern. "
+                 << "Using ICU to find candidates instead.";
+      regexp_factory_for_pattern_.reset(new ICURegExpFactory());
+      // RE2's \d matches ASCII digits, unlike ICU's Unicode \d.
+      time_stamps_suffix_.reset(regexp_factory_for_pattern_->CreateRegExp(
+          ":[0-5][0-9]"));
+      pattern_.reset(
+          regexp_factory_for_pattern_->CreateRegExp(candidate_pattern_));
+      DCHECK(pattern_->IsValid());
+    }
+#endif  // I18N_PHONENUMBERS_USE_RE2
     inner_matches_->push_back(
         // Breaks on the slash - e.g. "651-234-2345/332-445-1234"
         regexp_factory_->CreateRegExp("/+(.*)"));
@@ -733,7 +749,8 @@ bool PhoneNumberMatcher::Find(int index, PhoneNumberMatch* match) {
   search_input_->SetPosition(index);
   string candidate;
   while ((max_tries_ > 0) &&
-         reg_exps_->pattern_->FindAndConsume(search_input_.get(), &candidate)) {
+         reg_exps_->pattern_->FindAndConsumeWholeMatch(search_input_.get(),
+                                                      &candidate)) {
     const int start = search_input_->GetPosition() - candidate.length();
     // Check for extra numbers at the end.
     PhoneNumberUtil::TrimAfterSecondNumberStart(

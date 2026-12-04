@@ -538,6 +538,7 @@ if(BUILD_TESTING)
       "test/phonenumbers/asyoutypeformatter_test.cc"
       "test/phonenumbers/logger_test.cc"
       "test/phonenumbers/matcher_test.cc"
+      "test/phonenumbers/metadata_regexp_test.cc"
       "test/phonenumbers/phonenumberutil_test.cc"
       "test/phonenumbers/regexp_adapter_test.cc"
       "test/phonenumbers/regexp_cache_test.cc"
@@ -575,6 +576,19 @@ if(BUILD_TESTING)
 
   target_link_libraries (libphonenumber_test ${TEST_LIBS})
 
+  if (BUILD_STATIC_LIB)
+    # libphonenumber_test links the test metadata. This binary runs the metadata
+    # regexp test against the production metadata instead.
+    add_executable (production_metadata_regexp_test
+        "test/phonenumbers/metadata_regexp_test.cc"
+        "test/phonenumbers/run_tests.cc")
+    target_link_libraries (production_metadata_regexp_test phonenumber
+        ${GTEST_LIB})
+    if (NOT WIN32)
+      target_link_libraries (production_metadata_regexp_test pthread)
+    endif ()
+  endif ()
+
   # Unfortunately add_custom_target() can't accept a single command provided as a
   # list of commands.
   if (BUILD_GEOCODER)
@@ -587,6 +601,13 @@ if(BUILD_TESTING)
     add_custom_target (tests
       COMMAND libphonenumber_test
       DEPENDS libphonenumber_test
+    )
+  endif ()
+
+  if (BUILD_STATIC_LIB)
+    add_dependencies (tests production_metadata_regexp_test)
+    add_custom_command (TARGET tests POST_BUILD
+      COMMAND production_metadata_regexp_test
     )
   endif ()
 

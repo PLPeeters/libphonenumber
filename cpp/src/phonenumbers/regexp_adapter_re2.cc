@@ -18,6 +18,7 @@
 #include "phonenumbers/regexp_adapter_re2.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <string>
 
 #include <re2/re2.h>
@@ -25,6 +26,7 @@
 #include "absl/strings/string_view.h"
 #include "phonenumbers/base/basictypes.h"
 #include "phonenumbers/base/logging.h"
+#include "phonenumbers/default_logger.h"
 #include "phonenumbers/stringutil.h"
 
 namespace i18n {
@@ -103,8 +105,18 @@ string TransformRegularExpressionToRE2Syntax(const string& regex) {
 // Implementation of RegExp abstract class.
 class RE2RegExp : public RegExp {
  public:
-  explicit RE2RegExp(const string& utf8_regexp)
-      : utf8_regexp_(utf8_regexp) {}
+  RE2RegExp(const string& utf8_regexp, int64_t max_mem_bytes)
+      : utf8_regexp_(utf8_regexp, CreateOptions(max_mem_bytes)) {
+    if (!utf8_regexp_.ok()) {
+      // The provided regular expressions should compile correctly.
+      LOG(ERROR) << "Error compiling regular expression: " << utf8_regexp
+                 << ": " << utf8_regexp_.error();
+    }
+  }
+
+  virtual bool IsValid() const {
+    return utf8_regexp_.ok();
+  }
 
   virtual bool Consume(RegExpInput* input_string,
                        bool anchor_at_start,
@@ -129,6 +141,25 @@ class RE2RegExp : public RegExp {
                              matched_string3, matched_string4,
                              matched_string5, matched_string6);
     }
+  }
+
+  virtual bool FindAndConsumeWholeMatch(RegExpInput* input_string,
+                                        string* matched_string) const {
+    DCHECK(input_string);
+    DCHECK(matched_string);
+    absl::string_view* utf8_input =
+        static_cast<RE2RegExpInput*>(input_string)->Data();
+    // Asking RE2 for the whole match only (nsubmatch == 1) lets it use its DFAs
+    // alone; extracting any capturing group makes it rerun the match on a much
+    // slower engine.
+    absl::string_view match;
+    if (!utf8_regexp_.Match(*utf8_input, 0, utf8_input->size(), RE2::UNANCHORED,
+                            &match, 1)) {
+      return false;
+    }
+    matched_string->assign(match.data(), match.size());
+    utf8_input->remove_prefix(match.data() + match.size() - utf8_input->data());
+    return true;
   }
 
   virtual bool Match(const string& input_string,
@@ -159,6 +190,14 @@ class RE2RegExp : public RegExp {
   }
 
  private:
+  static RE2::Options CreateOptions(int64_t max_mem_bytes) {
+    RE2::Options options;
+    if (max_mem_bytes > 0) {
+      options.set_max_mem(max_mem_bytes);
+    }
+    return options;
+  }
+
   RE2 utf8_regexp_;
 };
 
@@ -167,7 +206,7 @@ RegExpInput* RE2RegExpFactory::CreateInput(const string& utf8_input) const {
 }
 
 RegExp* RE2RegExpFactory::CreateRegExp(const string& utf8_regexp) const {
-  return new RE2RegExp(utf8_regexp);
+  return new RE2RegExp(utf8_regexp, max_mem_bytes_);
 }
 
 }  // namespace phonenumbers

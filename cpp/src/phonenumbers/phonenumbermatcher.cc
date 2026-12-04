@@ -65,6 +65,10 @@ namespace i18n {
 namespace phonenumbers {
 
 namespace {
+// The most candidates whose parse and verification results a matcher caches.
+// Inserting stops once the cache is full.
+const size_t kMaxParseCacheEntries = 8192;
+
 // Returns a regular expression quantifier with an upper and lower limit.
 string Limit(int lower, int upper) {
   DCHECK_GE(lower, 0);
@@ -528,26 +532,48 @@ bool PhoneNumberMatcher::ParseAndVerify(const string& candidate, int offset,
     }
   }
 
-  PhoneNumber number;
-  if (phone_util_.ParseAndKeepRawInput(candidate, preferred_region_, &number) !=
+  const PhoneNumber* number = NULL;
+  PhoneNumber parsed_number;
+  const auto cached = parse_cache_.find(candidate);
+  if (cached != parse_cache_.end()) {
+    number = cached->second.get();
+  } else {
+    if (ParseAndVerifyCandidate(candidate, &parsed_number)) {
+      number = &parsed_number;
+    }
+    if (parse_cache_.size() < kMaxParseCacheEntries) {
+      parse_cache_.emplace(candidate,
+                           number ? std::unique_ptr<PhoneNumber>(
+                                        new PhoneNumber(parsed_number))
+                                  : std::unique_ptr<PhoneNumber>());
+    }
+  }
+  if (!number) {
+    return false;
+  }
+  match->set_start(offset);
+  match->set_raw_string(candidate);
+  match->set_number(*number);
+  return true;
+}
+
+bool PhoneNumberMatcher::ParseAndVerifyCandidate(const string& candidate,
+                                                 PhoneNumber* number) const {
+  if (phone_util_.ParseAndKeepRawInput(candidate, preferred_region_, number) !=
       PhoneNumberUtil::NO_PARSING_ERROR) {
     return false;
   }
-
-  if (VerifyAccordingToLeniency(leniency_, number, candidate)) {
-    match->set_start(offset);
-    match->set_raw_string(candidate);
-    // We used ParseAndKeepRawInput to create this number, but for now we don't
-    // return the extra values parsed. TODO: stop clearing all values here and
-    // switch all users over to using raw_input() rather than the raw_string()
-    // of PhoneNumberMatch.
-    number.clear_country_code_source();
-    number.clear_preferred_domestic_carrier_code();
-    number.clear_raw_input();
-    match->set_number(number);
-    return true;
+  if (!VerifyAccordingToLeniency(leniency_, *number, candidate)) {
+    return false;
   }
-  return false;
+  // We used ParseAndKeepRawInput to create this number, but for now we don't
+  // return the extra values parsed. TODO: stop clearing all values here and
+  // switch all users over to using raw_input() rather than the raw_string()
+  // of PhoneNumberMatch.
+  number->clear_country_code_source();
+  number->clear_preferred_domestic_carrier_code();
+  number->clear_raw_input();
+  return true;
 }
 
 // Helper method to replace the verification method for each enum in the Java

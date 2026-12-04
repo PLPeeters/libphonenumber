@@ -22,9 +22,11 @@
 #ifndef I18N_PHONENUMBERS_PHONENUMBERMATCHER_H_
 #define I18N_PHONENUMBERS_PHONENUMBERMATCHER_H_
 
+#include <memory>
 #include <string>
 #include <vector>
 
+#include "absl/container/flat_hash_map.h"
 #include "phonenumbers/base/basictypes.h"
 #include "phonenumbers/base/memory/scoped_ptr.h"
 #include "phonenumbers/callback.h"
@@ -133,6 +135,15 @@ class PhoneNumberMatcher {
   bool ParseAndVerify(const string& candidate, int offset,
                       PhoneNumberMatch* match);
 
+  // Parses the candidate and verifies it matches the requested leniency. The
+  // result depends only on the candidate and on the fixed preferred_region_,
+  // leniency_ and phone_util_, not on the position of the candidate in text_.
+  // If parsing and verification succeed, sets number to the parsed number
+  // (without the extra values kept by ParseAndKeepRawInput) and returns true,
+  // otherwise returns false.
+  bool ParseAndVerifyCandidate(const string& candidate,
+                               PhoneNumber* number) const;
+
   bool CheckNumberGroupingIsValid(
     const PhoneNumber& phone_number,
     const string& candidate,
@@ -203,6 +214,11 @@ class PhoneNumberMatcher {
 
   // The maximum number of retries after matching an invalid number.
   int max_tries_;
+
+  // The result of ParseAndVerifyCandidate() for each candidate seen so far, up
+  // to kMaxParseCacheEntries candidates. The same candidate often appears many
+  // times in a text. A null value means the candidate was rejected.
+  absl::flat_hash_map<string, std::unique_ptr<PhoneNumber> > parse_cache_;
 
   // The iteration tristate.
   State state_;

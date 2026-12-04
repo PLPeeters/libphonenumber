@@ -1358,5 +1358,84 @@ TEST_F(PhoneNumberMatcherTest, DoubleIteration_WithNextOnly) {
   EXPECT_FALSE(matcher->Next(&match));
 }
 
+// The matcher caches the result of parsing and verifying each candidate, so
+// repeated candidates must still be accepted or rejected according to where
+// they appear in the text.
+TEST_F(PhoneNumberMatcherTest, RepeatedCandidatesAreCheckedInContext) {
+  const string valid = "650 253 0000";
+  const string invalid = "650 253 00000";
+  const string separator = ", ";
+  // Each piece is a candidate with the text that surrounds it.
+  struct Piece {
+    string before;
+    string candidate;
+    string after;
+    bool expected;
+  };
+  const Piece pieces[] = {
+      {"", valid, "", true},
+      {"", invalid, "", false},
+      {"a", valid, "", false},
+      {"", valid, "b", false},
+      {"", valid, "", true},
+      {"", invalid, "", false},
+      {"z", valid, "", false},
+      {"", "(650) 253-0000", "", true},
+      {"", valid, "", true},
+      {"", valid, "%", false},
+      {"", valid, "", true},
+  };
+  string text;
+  std::vector<int> expected_starts;
+  for (const Piece& piece : pieces) {
+    StrAppend(&text, piece.before);
+    if (piece.expected) {
+      expected_starts.push_back(text.length());
+    }
+    StrAppend(&text, piece.candidate, piece.after, separator);
+  }
+
+  scoped_ptr<PhoneNumberMatcher> matcher(GetMatcherWithLeniency(
+      text, RegionCode::US(), PhoneNumberMatcher::VALID));
+  std::vector<int> starts;
+  PhoneNumberMatch match;
+  while (matcher->HasNext()) {
+    ASSERT_TRUE(matcher->Next(&match));
+    starts.push_back(match.start());
+    EXPECT_EQ(text.substr(match.start(), match.length()), match.raw_string());
+    PhoneNumber expected_number;
+    ASSERT_EQ(PhoneNumberUtil::NO_PARSING_ERROR,
+              phone_util_.Parse(match.raw_string(), RegionCode::US(),
+                                &expected_number));
+    EXPECT_EQ(expected_number.SerializeAsString(),
+              match.number().SerializeAsString());
+  }
+  EXPECT_EQ(expected_starts, starts);
+}
+
+// Rejected candidates must consume tries whether or not their result is
+// cached.
+TEST_F(PhoneNumberMatcherTest, RepeatedInvalidCandidatesConsumeTries) {
+  string text;
+  for (int i = 0; i < 4; ++i) {
+    StrAppend(&text, "650 253 00000, ");
+  }
+  StrAppend(&text, "650 253 0000");
+
+  // Each rejected candidate consumes four tries in total, counting the tries
+  // for its inner matches, so the valid number is only reached with more than
+  // 4 * 4 tries.
+  for (int max_tries = 0; max_tries <= 20; ++max_tries) {
+    PhoneNumberMatcher matcher(phone_util_, text, RegionCode::US(),
+                               PhoneNumberMatcher::VALID, max_tries);
+    PhoneNumberMatch match;
+    bool found = matcher.HasNext() && matcher.Next(&match);
+    EXPECT_EQ(max_tries > 16, found) << "max_tries=" << max_tries;
+    if (found) {
+      EXPECT_EQ(static_cast<int>(text.length()) - 12, match.start());
+    }
+  }
+}
+
 }  // namespace phonenumbers
 }  // namespace i18n
